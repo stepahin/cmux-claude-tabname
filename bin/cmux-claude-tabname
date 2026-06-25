@@ -1,0 +1,51 @@
+#!/bin/zsh
+# cmux-claude-tabname
+#
+# Removes cmux's default "[N] Claude Code" tab stamp so each Claude Code tab
+# shows its own conversation/session name (same effect as right-click
+# "Remove Custom Tab Name"). Codex tabs and already-named tabs are never
+# touched — only tabs whose title ends exactly with "[N] Claude Code".
+#
+# IMPORTANT: run this INSIDE a cmux terminal (keep the tab open). A process
+# started inside cmux is a cmux descendant, so it is allowed to use the cmux
+# socket under the default `cmuxOnly` access mode — no security change needed.
+# Started from launchd it would be rejected (Broken pipe). Restart it manually
+# after a reboot or a cmux update.
+#
+# Safe: uses only the public `cmux tab-action clear-name` CLI.
+# Interval: env CMUX_TABWATCH_INTERVAL (seconds, default 5).
+# Single-instance: a second run just exits (nothing breaks either way).
+
+CMUX=/Applications/cmux.app/Contents/Resources/bin/cmux
+[ -x "$CMUX" ] || CMUX=$(command -v cmux 2>/dev/null)
+INTERVAL="${CMUX_TABWATCH_INTERVAL:-5}"
+
+# Refuse to start a second instance (clear-name is idempotent, so it would only
+# duplicate work — but one watcher is enough). Stale locks are taken over.
+LOCK="${TMPDIR:-/tmp}/cmux-claude-tabname.lock"
+if [ -f "$LOCK/pid" ] && kill -0 "$(cat "$LOCK/pid" 2>/dev/null)" 2>/dev/null; then
+  echo "cmux-claude-tabname: already running (pid $(cat "$LOCK/pid")) — nothing to do."
+  exit 0
+fi
+rm -rf "$LOCK" 2>/dev/null; mkdir -p "$LOCK" && echo $$ > "$LOCK/pid"
+trap 'rm -rf "$LOCK" 2>/dev/null' EXIT INT TERM
+
+if [ -z "$CMUX_TAB_ID" ]; then
+  echo "warning: CMUX_TAB_ID is unset — are you running this inside a cmux terminal?"
+  echo "         outside cmux the socket is 'cmuxOnly' and clears will fail."
+fi
+
+echo "cmux-claude-tabname: running (every ${INTERVAL}s). Keep this tab open. Ctrl-C to stop."
+
+while :; do
+  "$CMUX" workspace list 2>/dev/null | grep -oE 'workspace:[0-9]+' | while read -r ws; do
+    "$CMUX" list-pane-surfaces --workspace "$ws" 2>/dev/null \
+      | grep -E '\[[0-9]+\] Claude Code( +\[selected\])? *$' \
+      | grep -oE 'surface:[0-9]+' \
+      | while read -r sf; do
+          "$CMUX" tab-action --action clear-name --workspace "$ws" --tab "$sf" >/dev/null 2>&1 \
+            && echo "$(date '+%H:%M:%S') cleared $sf ($ws)"
+        done
+  done
+  sleep "$INTERVAL"
+done
